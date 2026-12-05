@@ -1,5 +1,17 @@
 import { cloneDefaultContent } from './cms-v2-data.js';
 
+const THEME_KEY = 'cyberalfa-cms-theme';
+function applyCmsTheme(theme) {
+  const selected = theme === 'light' ? 'light' : 'dark';
+  document.body.dataset.theme = selected;
+  const button = document.getElementById('themeToggle');
+  if (button) {
+    button.textContent = selected === 'dark' ? '☀ Light mode' : '☾ Dark mode';
+    button.setAttribute('aria-label', selected === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  }
+}
+try { applyCmsTheme(localStorage.getItem(THEME_KEY) || 'dark'); } catch { applyCmsTheme('dark'); }
+
 const firebaseConfig = {
   apiKey: "AIzaSyCQ0P7Ph-gYKyD1RhUcHEtd155UpPLslpk",
   authDomain: "dashboard-dfc4b.firebaseapp.com",
@@ -25,6 +37,12 @@ let dirty = false;
 let currentPanel = 'overview';
 const panelStack = [];
 const historyCache = new Map();
+
+$('#themeToggle')?.addEventListener('click', () => {
+  const next = document.body.dataset.theme === 'light' ? 'dark' : 'light';
+  applyCmsTheme(next);
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+});
 
 const schemas = {
   qualifications: [
@@ -174,7 +192,8 @@ function showPanel(name, remember = true) {
   $$('.panel').forEach(element => element.classList.add('hidden'));
   panel.classList.remove('hidden');
   $$('.navbtn').forEach(button => button.classList.toggle('active', button.dataset.panel === name));
-  if (schemas[name]) renderCollection(name);
+  if (name === 'navigation') renderCollection('navLinks');
+  else if (schemas[name]) renderCollection(name);
   if (name === 'cv') ['cvEducation','cvExperience','cvProjects','cvCertifications','cvSkills'].forEach(renderCollection);
   if (name === 'history') loadHistory();
   $('#backButton').disabled = name === 'overview' && panelStack.length === 0;
@@ -231,7 +250,8 @@ function makeField(collection, index, schema) {
 }
 
 function renderCollection(collection) {
-  const container = $(`#${collection}Editor`);
+  const editorId = collection === 'navLinks' ? 'navigationEditor' : `${collection}Editor`;
+  const container = $(`#${editorId}`);
   if (!container) return;
   container.replaceChildren();
   const entries = Array.isArray(content[collection]) ? content[collection] : [];
@@ -244,17 +264,64 @@ function renderCollection(collection) {
   entries.forEach((entry, index) => {
     const card = document.createElement('article');
     card.className = 'item-card';
+    card.dataset.sortCard = 'true';
+    card.dataset.sortCollection = collection;
+    card.dataset.sortIndex = String(index);
+
     const top = document.createElement('div');
     top.className = 'item-top';
+    const left = document.createElement('div');
+    left.className = 'item-top-left';
+
+    const drag = document.createElement('button');
+    drag.type = 'button';
+    drag.className = 'drag-handle';
+    drag.draggable = true;
+    drag.dataset.dragHandle = 'true';
+    drag.dataset.sortCollection = collection;
+    drag.dataset.sortIndex = String(index);
+    drag.title = 'Drag to reorder';
+    drag.setAttribute('aria-label', `Drag ${collectionTitles[collection]} ${index + 1} to reorder`);
+    drag.textContent = '⠿';
+
     const heading = document.createElement('strong');
     heading.textContent = `${collectionTitles[collection]} ${index + 1}`;
+    left.append(drag, heading);
+
+    const actions = document.createElement('div');
+    actions.className = 'item-actions';
+
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.className = 'btn move-btn';
+    up.dataset.moveCollection = collection;
+    up.dataset.moveIndex = String(index);
+    up.dataset.moveDirection = '-1';
+    up.textContent = '↑';
+    up.title = 'Move up';
+    up.setAttribute('aria-label', `Move ${collectionTitles[collection]} ${index + 1} up`);
+    up.disabled = index === 0;
+
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.className = 'btn move-btn';
+    down.dataset.moveCollection = collection;
+    down.dataset.moveIndex = String(index);
+    down.dataset.moveDirection = '1';
+    down.textContent = '↓';
+    down.title = 'Move down';
+    down.setAttribute('aria-label', `Move ${collectionTitles[collection]} ${index + 1} down`);
+    down.disabled = index === entries.length - 1;
+
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'btn danger';
     remove.dataset.deleteCollection = collection;
     remove.dataset.deleteIndex = String(index);
     remove.textContent = 'Delete';
-    top.append(heading, remove);
+    actions.append(up, down, remove);
+    top.append(left, actions);
+
     const fields = document.createElement('div');
     fields.className = 'item-fields';
     schemas[collection].forEach(schema => fields.appendChild(makeField(collection, index, schema)));
@@ -263,7 +330,21 @@ function renderCollection(collection) {
   });
 }
 
+function moveCollectionItem(collection, fromIndex, toIndex) {
+  const items = content[collection];
+  if (!Array.isArray(items) || fromIndex < 0 || toIndex < 0 || fromIndex >= items.length || toIndex >= items.length || fromIndex === toIndex) return;
+  const [item] = items.splice(fromIndex, 1);
+  items.splice(toIndex, 0, item);
+  markDirty();
+  renderCollection(collection);
+}
+
 function addItem(collection) {
+  if (!schemas[collection]) {
+    setStatus(`Unable to add ${collectionTitles[collection] || 'item'}: editor schema is unavailable.`, 'bad');
+    return;
+  }
+  if (!Array.isArray(content[collection])) content[collection] = [];
   const blank = {};
   schemas[collection].forEach(schema => {
     blank[schema.key] = schema.type === 'checkbox' ? false : (schema.key === 'state' ? 'ongoing' : '');
@@ -542,6 +623,14 @@ async function init() {
   $$('[data-add]').forEach(button => button.addEventListener('click', () => addItem(button.dataset.add)));
 
   document.addEventListener('click', event => {
+    const moveButton = event.target.closest('[data-move-collection]');
+    if (moveButton) {
+      const collection = moveButton.dataset.moveCollection;
+      const index = Number(moveButton.dataset.moveIndex);
+      const direction = Number(moveButton.dataset.moveDirection);
+      moveCollectionItem(collection, index, index + direction);
+      return;
+    }
     const deleteButton = event.target.closest('[data-delete-collection]');
     if (deleteButton) {
       const collection = deleteButton.dataset.deleteCollection;
@@ -564,6 +653,44 @@ async function init() {
       setStatus('Historical version loaded into editor — save or publish it to keep changes.', 'bad');
       showPanel('overview');
     }
+  });
+
+  let draggedItem = null;
+  document.addEventListener('dragstart', event => {
+    const handle = event.target.closest('[data-drag-handle]');
+    if (!handle) return;
+    const card = handle.closest('[data-sort-card]');
+    if (!card) return;
+    draggedItem = { collection: card.dataset.sortCollection, index: Number(card.dataset.sortIndex) };
+    card.classList.add('is-dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', `${draggedItem.collection}:${draggedItem.index}`);
+    }
+  });
+  document.addEventListener('dragover', event => {
+    const target = event.target.closest('[data-sort-card]');
+    if (!target || !draggedItem || target.dataset.sortCollection !== draggedItem.collection) return;
+    event.preventDefault();
+    target.classList.add('drop-target');
+  });
+  document.addEventListener('dragleave', event => {
+    const target = event.target.closest('[data-sort-card]');
+    if (target) target.classList.remove('drop-target');
+  });
+  document.addEventListener('drop', event => {
+    const target = event.target.closest('[data-sort-card]');
+    if (!target || !draggedItem || target.dataset.sortCollection !== draggedItem.collection) return;
+    event.preventDefault();
+    const from = draggedItem.index;
+    const to = Number(target.dataset.sortIndex);
+    document.querySelectorAll('.drop-target,.is-dragging').forEach(node => node.classList.remove('drop-target','is-dragging'));
+    moveCollectionItem(draggedItem.collection, from, to);
+    draggedItem = null;
+  });
+  document.addEventListener('dragend', () => {
+    document.querySelectorAll('.drop-target,.is-dragging').forEach(node => node.classList.remove('drop-target','is-dragging'));
+    draggedItem = null;
   });
 
   window.addEventListener('beforeunload', event => {
